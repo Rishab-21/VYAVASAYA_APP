@@ -37,7 +37,8 @@ interface StoreValue {
   updateItem: (id: number, patch: Partial<Item>) => void;
   importItems: (rows: Item[]) => void;
   // pos
-  posCheckout: (input: PosInput) => { ok: boolean; error?: string };
+  posCheckout: (input: PosInput) => { ok: boolean; error?: string; transaction?: Transaction };
+  recordBillPayment: (saleId: number, accountId: number, amount: number) => { ok: boolean; error?: string };
   // invoices
   addInvoice: (i: InvoiceInput) => { ok: boolean; error?: string };
   postInvoice: (id: number) => { ok: boolean; error?: string };
@@ -93,6 +94,24 @@ interface PurchaseInput {
   paidAmount: number;
   status: Purchase['status'];
   accountId: number | null;
+}
+
+function nextBillNumber(data: AppData): { billNumber: string; sequence: number } {
+  const sales = data.transactions.filter((transaction) => transaction.type === 'Sale');
+  const used = new Set(sales.map((transaction) => transaction.billNumber?.trim().toLocaleLowerCase()).filter((value): value is string => Boolean(value)));
+  let sequence = Number.isSafeInteger(data.settings.billNumberSequence) ? Math.max(0, data.settings.billNumberSequence) : 0;
+  for (const sale of sales) {
+    const serial = Number(/-(\d+)$/.exec(sale.billNumber || '')?.[1]);
+    if (Number.isSafeInteger(serial)) sequence = Math.max(sequence, serial);
+  }
+  const configuredPrefix = data.settings.billPrint.receiptPrefix;
+  const prefix = /^[A-Za-z0-9-]{1,12}$/.test(configuredPrefix) ? configuredPrefix : 'BILL';
+  let billNumber = '';
+  do {
+    sequence += 1;
+    billNumber = `${prefix}-${String(sequence).padStart(6, '0')}`;
+  } while (used.has(billNumber.toLocaleLowerCase()));
+  return { billNumber, sequence };
 }
 
 const StoreContext = createContext<StoreValue | null>(null);
@@ -365,7 +384,7 @@ export function StoreProvider({ children, scope = 'local' }: { children: ReactNo
   }, [businesses, data.settings.owner, keys, scope]);
 
   const resetDemo = useCallback(() => {
-    save(demoData());
+    save(normalizeData(demoData()));
   }, [save]);
 
   const importBackup = useCallback((json: string): boolean => {
@@ -430,8 +449,12 @@ export function StoreProvider({ children, scope = 'local' }: { children: ReactNo
       accounts: data.accounts.map((a) => ({ ...a })),
     };
 
+    const bill = inp.type === 'Sale' ? nextBillNumber(next) : null;
+    if (bill) next.settings = { ...next.settings, billNumberSequence: bill.sequence };
+
     const row: Transaction = {
       id: nextId(next.transactions),
+      ...(bill ? { billNumber: bill.billNumber } : {}),
       name: inp.name.trim(),
       type: inp.type,
       category: inp.category,
@@ -531,7 +554,7 @@ export function StoreProvider({ children, scope = 'local' }: { children: ReactNo
   }, [data, save]);
 
   // ---- POS ----
-  const posCheckout = useCallback((inp: PosInput): { ok: boolean; error?: string } => {
+  const posCheckout = useCallback((inp: PosInput): { ok: boolean; error?: string; transaction?: Transaction } => {
     if (!inp.lines.length) return { ok: false, error: 'Add an item before completing a sale.' };
     if (!Number.isFinite(inp.discountAmount) || inp.discountAmount < 0) return { ok: false, error: 'Enter a valid discount amount.' };
     if (!Number.isFinite(inp.paidNow) || inp.paidNow < 0) return { ok: false, error: 'Enter a valid amount received.' };
@@ -566,14 +589,17 @@ export function StoreProvider({ children, scope = 'local' }: { children: ReactNo
     const outstanding = roundMoney(sum - inp.paidNow);
     const discountFactor = subtotal > 0 ? sum / subtotal : 1;
     const lineItems = originalLineItems.map((line) => ({ ...line, unitPrice: line.unitPrice * discountFactor }));
+    const bill = nextBillNumber(next);
+    next.settings = { ...next.settings, billNumberSequence: bill.sequence };
     if (account && inp.paidNow > 0) account.balance = roundMoney(account.balance + inp.paidNow);
     if (customer) customer.last = 'Today';
     if (customer && outstanding > 0) {
       customer.balanceType = 'They owe me';
       customer.balance = roundMoney(customer.balance + outstanding);
     }
-    next.transactions.push({
+    const transaction: Transaction = {
       id: nextId(next.transactions),
+      billNumber: bill.billNumber,
       name: customer?.name || 'Walk-in customer',
       type: 'Sale',
       category: 'Retail sales',
@@ -588,6 +614,58 @@ export function StoreProvider({ children, scope = 'local' }: { children: ReactNo
       itemId: null,
       quantity: null,
       lineItems,
+    };
+    next.transactions.push(transaction);
+    save(next);
+    return { ok: true, transaction };
+  }, [data, save]);
+
+  const recordBillPayment = useCallback((saleId: number, accountId: number, amountInput: number): { ok: boolean; error?: string } => {
+    const amount = roundMoney(amountInput);
+    const sale = data.transactions.find((transaction) => transaction.id === saleId && transaction.type === 'Sale');
+    if (!sale) return { ok: false, error: 'That bill could not be found.' };
+    if (!Number.isFinite(amount) || amount <= 0) return { ok: false, error: 'Enter an amount greater than zero.' };
+    const account = data.accounts.find((entry) => entry.id === accountId);
+    if (!account) return { ok: false, error: 'Choose the account that received the payment.' };
+    const alreadyPaidForBill = data.transactions
+      .filter((transaction) => transaction.type === 'Payment in' && transaction.appliesToTransactionId === sale.id)
+      .reduce((sum, transaction) => sum + Number(transaction.amount || 0), 0);
+    const outstanding = roundMoney(sale.amount - sale.paidAmount - alreadyPaidForBill);
+    if (outstanding <= 0) return { ok: false, error: 'This bill is already fully paid.' };
+    if (amount > outstanding) return { ok: false, error: 'Payment cannot be greater than the remaining bill balance.' };
+
+    const next: AppData = {
+      ...data,
+      transactions: data.transactions.map((transaction) => ({ ...transaction })),
+      accounts: data.accounts.map((entry) => ({ ...entry })),
+      contacts: data.contacts.map((entry) => ({ ...entry })),
+    };
+    const nextSale = next.transactions.find((transaction) => transaction.id === sale.id)!;
+    const nextAccount = next.accounts.find((entry) => entry.id === account.id)!;
+    const totalPaid = roundMoney(sale.paidAmount + alreadyPaidForBill + amount);
+    nextSale.status = totalPaid >= sale.amount ? 'Paid' : totalPaid > 0 ? 'Part-paid' : 'Due';
+    nextAccount.balance = roundMoney(nextAccount.balance + amount);
+    const customer = nextSale.contactId ? next.contacts.find((entry) => entry.id === nextSale.contactId) : null;
+    if (customer) {
+      customer.balance = roundMoney(Math.max(0, customer.balance - amount));
+      customer.balanceType = 'They owe me';
+      customer.last = 'Today';
+    }
+    next.transactions.push({
+      id: nextId(next.transactions),
+      name: nextSale.name,
+      type: 'Payment in',
+      category: 'Bill payment',
+      date: localDateKey(),
+      amount,
+      status: 'Paid',
+      paidAmount: amount,
+      accountId: nextAccount.id,
+      contactId: nextSale.contactId ?? null,
+      itemId: null,
+      quantity: null,
+      notes: `Payment for ${nextSale.billNumber || 'sale'}`,
+      appliesToTransactionId: nextSale.id,
     });
     save(next);
     return { ok: true };
@@ -757,7 +835,7 @@ export function StoreProvider({ children, scope = 'local' }: { children: ReactNo
     data, businessId, accessRole, businesses, toast, toastMsg,
     updateSettings, switchBusiness, addBusiness, resetDemo, importBackup, exportBackup,
     addTransaction, addContact, updateContact, addItem, updateItem, importItems,
-    posCheckout, addInvoice, postInvoice, addPurchase, receivePurchase, addAccount,
+    posCheckout, recordBillPayment, addInvoice, postInvoice, addPurchase, receivePurchase, addAccount,
     addStaff, updateStaff, recordAttendance, addSalaryPayment,
   };
 
@@ -777,8 +855,11 @@ function postInvoiceInto(next: AppData, inv: Invoice) {
   const outstanding = roundMoney(inv.amount - inv.paidAmount);
   const account = inv.accountId ? next.accounts.find((a) => a.id === inv.accountId) : null;
   const contact = next.contacts.find((p) => p.type === 'Customer' && p.name.trim().toLowerCase() === inv.contactName.trim().toLowerCase());
+  const bill = nextBillNumber(next);
+  next.settings = { ...next.settings, billNumberSequence: bill.sequence };
   next.transactions.push({
     id: nextId(next.transactions),
+    billNumber: bill.billNumber,
     name: inv.contactName,
     type: 'Sale',
     category: 'Invoice',

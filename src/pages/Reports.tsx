@@ -82,13 +82,18 @@ export function Reports() {
     const asOf = to || today;
     const rows = data.transactions.filter((x) => x.date <= asOf)
       .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+    const paymentBySale = new Map<number, number>();
+    for (const tx of rows) {
+      if (tx.type !== 'Payment in' || tx.appliesToTransactionId == null) continue;
+      paymentBySale.set(tx.appliesToTransactionId, (paymentBySale.get(tx.appliesToTransactionId) || 0) + Number(tx.amount || 0));
+    }
     const openByParty = new Map<string, { name: string; kind: 'Customer' | 'Supplier'; date: string; due: number }[]>();
     for (const tx of rows) {
       const key = tx.name.trim().toLowerCase();
       const kind = tx.type === 'Sale' ? 'Customer'
         : tx.type === 'Purchase' || tx.type === 'Expense' ? 'Supplier' : null;
       if (kind) {
-        const amount = Math.max(0, Number(tx.amount || 0) - Number(tx.paidAmount || 0));
+        const amount = Math.max(0, Number(tx.amount || 0) - Number(tx.paidAmount || 0) - (tx.type === 'Sale' ? paymentBySale.get(tx.id) || 0 : 0));
         if (amount > 0) {
           const bucket = openByParty.get(key) || [];
           bucket.push({ name: tx.name, kind, date: tx.date, due: amount });
@@ -99,6 +104,7 @@ export function Reports() {
       const paysCustomer = tx.type === 'Payment in';
       const paysSupplier = tx.type === 'Payment out';
       if (!paysCustomer && !paysSupplier) continue;
+      if (tx.type === 'Payment in' && tx.appliesToTransactionId != null) continue;
       let remaining = Number(tx.amount || 0);
       const bucket = openByParty.get(key) || [];
       for (const open of bucket) {
@@ -256,7 +262,7 @@ export function Reports() {
             {agingRows.length === 0 ? <tr><td colSpan={6}><EmptyState message="No unpaid sales, purchases, or expenses were found in recorded transactions." /></td></tr> : agingRows.map((x, i) => <tr key={`${x.kind}-${x.name}-${x.date}-${i}`} className="border-t border-[#f0f2ee]"><td className="px-[18px] py-3 text-[11px] font-semibold text-ink">{x.name}</td><td className="px-[18px] py-3"><Badge tone={x.kind === 'Customer' ? 'green' : 'amber'}>{x.kind} owes</Badge></td><td className="px-[18px] py-3 text-[11px] text-[#59645e]">{dateLong(x.date, calendar)}</td><td className="px-[18px] py-3 text-[11px] text-[#59645e]">{x.age} days</td><td className="px-[18px] py-3 text-[11px] text-[#59645e]">{x.bucket}</td><td className="px-[18px] py-3 text-right text-[11px] font-bold text-ink">{money(x.due, cur)}</td></tr>)}
           </tbody></table></div>
         </Panel>
-        <Callout>Payments are estimated against each contact’s oldest recorded open transaction because the app does not yet link a payment to a specific invoice. Opening balances and invoice due dates are not included in this aging estimate.</Callout>
+        <Callout>Payments recorded with a bill number are applied to that sale. General customer payments are estimated against the oldest open transaction. Opening balances and invoice due dates are not included in this aging estimate.</Callout>
       </>}
 
       {tab === 'products' && <>

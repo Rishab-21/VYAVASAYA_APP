@@ -5,7 +5,9 @@ import { totals, filteredTransactions } from '@/lib/calc';
 import { PageHead, SummaryBox, Panel, EmptyState, Badge } from '@/components/ui';
 import { TransactionModal } from '@/components/TransactionModal';
 import { Modal } from '@/components/Modal';
-import { Plus, Search, Download, ReceiptText } from 'lucide-react';
+import { Plus, Search, Download, ReceiptText, Printer, Banknote } from 'lucide-react';
+import { BillPrintModal } from '@/components/BillPrintModal';
+import { BillPaymentModal } from '@/components/BillPaymentModal';
 
 const statusTone = (s: string): 'green' | 'amber' => s === 'Paid' ? 'green' : 'amber';
 const signed = (t: string) => t === 'Sale' || t === 'Payment in' ? '+' : '−';
@@ -14,16 +16,28 @@ export function Transactions() {
   const { data, toast } = useStore();
   const [open, setOpen] = useState(false);
   const [selectedTransaction, setSelectedTransaction] = useState<(typeof data.transactions)[number] | null>(null);
+  const [receiptTransaction, setReceiptTransaction] = useState<(typeof data.transactions)[number] | null>(null);
+  const [billPaymentOpen, setBillPaymentOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
   const cur = data.settings.currency;
   const t = useMemo(() => totals(data), [data]);
   const rows = useMemo(() => filteredTransactions(data, query, filter), [data, query, filter]);
+  const linkedPaymentTotals = useMemo(() => {
+    const totals = new Map<number, number>();
+    for (const transaction of data.transactions) {
+      if (transaction.type !== 'Payment in' || transaction.appliesToTransactionId == null) continue;
+      totals.set(transaction.appliesToTransactionId, (totals.get(transaction.appliesToTransactionId) || 0) + transaction.amount);
+    }
+    return totals;
+  }, [data.transactions]);
+
+  const paidTotal = (transaction: (typeof data.transactions)[number]) => transaction.paidAmount + (transaction.type === 'Sale' ? linkedPaymentTotals.get(transaction.id) || 0 : 0);
 
   const exportCSV = () => {
     const csv = toCSV([
       ['Date', 'Type', 'Details', 'Category', 'Status', 'Subtotal', 'Discount', 'Amount due', 'Paid', 'Remaining'],
-      ...data.transactions.map((x) => [x.date, x.type, x.name, x.category, x.status, x.subtotal ?? x.amount, x.discountAmount ?? 0, x.amount, x.paidAmount, Math.max(0, x.amount - x.paidAmount)]),
+      ...data.transactions.map((x) => [x.date, x.type, x.name, x.category, x.status, x.subtotal ?? x.amount, x.discountAmount ?? 0, x.amount, x.paidAmount, Math.max(0, x.amount - x.paidAmount - (x.type === 'Sale' ? linkedPaymentTotals.get(x.id) || 0 : 0))]),
     ]);
     downloadFile(csv, 'vyavasya-transactions.csv', 'text/csv');
     toast('Transactions exported');
@@ -38,6 +52,7 @@ export function Transactions() {
         action={
           <div className="flex gap-2">
             <button className="btn-secondary" onClick={exportCSV}><Download size={14} /> Export</button>
+            <button className="btn-secondary" onClick={() => setBillPaymentOpen(true)}><Banknote size={14} /> Find bill</button>
             <button className="btn-primary" onClick={() => setOpen(true)}><Plus size={15} /> Add transaction</button>
           </div>
         }
@@ -89,9 +104,14 @@ export function Transactions() {
                   <td className="px-[18px] py-3"><Badge tone={statusTone(x.status)}>{x.status}</Badge></td>
                   <td className="px-[18px] py-3 text-right text-[11px] font-bold text-ink">{signed(x.type)} {money(x.amount, cur)}</td>
                   <td className="px-[18px] py-3 text-right">
+                    <div className="flex justify-end gap-1.5">
+                    {x.type === 'Sale' && <button type="button" onClick={() => setReceiptTransaction(x)} className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-[10px] font-semibold text-brand transition hover:border-brand-300 hover:bg-brand-100" aria-label={'Print bill for ' + x.name}>
+                      <Printer size={12} /> Print
+                    </button>}
                     <button type="button" onClick={() => setSelectedTransaction(x)} className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-[10px] font-semibold text-brand transition hover:border-brand-300 hover:bg-brand-100" aria-label={'View details for ' + x.name}>
                       <ReceiptText size={12} /> View
                     </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -118,12 +138,14 @@ export function Transactions() {
             <div className="text-right">
               {selectedTransaction.discountAmount ? <><div className="text-[10px] text-muted">Subtotal {money(selectedTransaction.subtotal ?? (selectedTransaction.amount + selectedTransaction.discountAmount), cur)}</div><div className="text-[10px] font-semibold text-[#87500a]">Discount − {money(selectedTransaction.discountAmount, cur)}</div></> : null}
               <div className="mt-1 text-[10px] text-muted">Bill total</div><div className="font-display text-[20px] font-bold text-ink">{money(selectedTransaction.amount, cur)}</div>
-              <div className="text-[10px] text-muted">Paid {money(selectedTransaction.paidAmount, cur)}</div>
-              {selectedTransaction.amount > selectedTransaction.paidAmount && <div className="text-[10px] font-bold text-danger">Due {money(selectedTransaction.amount - selectedTransaction.paidAmount, cur)}</div>}
+              <div className="text-[10px] text-muted">Paid {money(paidTotal(selectedTransaction), cur)}</div>
+              {selectedTransaction.amount > paidTotal(selectedTransaction) && <div className="text-[10px] font-bold text-danger">Due {money(selectedTransaction.amount - paidTotal(selectedTransaction), cur)}</div>}
             </div>
           </div>
         </div>}
       </Modal>
+      <BillPrintModal transaction={receiptTransaction} settings={data.settings} customer={receiptTransaction?.contactId ? data.contacts.find((contact) => contact.id === receiptTransaction.contactId) : undefined} linkedPaidAmount={receiptTransaction ? linkedPaymentTotals.get(receiptTransaction.id) || 0 : 0} onClose={() => setReceiptTransaction(null)} />
+      <BillPaymentModal open={billPaymentOpen} onClose={() => setBillPaymentOpen(false)} />
     </div>
   );
 }

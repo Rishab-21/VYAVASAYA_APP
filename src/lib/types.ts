@@ -15,6 +15,10 @@ export interface LineItem {
 
 export interface Transaction {
   id: number;
+  /** Immutable, workspace-unique bill number assigned when a counter sale is saved. */
+  billNumber?: string;
+  /** Payment-in transaction link when money was collected against this sale. */
+  appliesToTransactionId?: number;
   name: string;
   type: TxnType;
   category: string;
@@ -158,6 +162,8 @@ export interface SalaryPayment {
 export interface Settings {
   businessName: string;
   businessType: string;
+  businessPhone: string;
+  businessAddress: string;
   owner: string;
   ownerEmail: string;
   dateOfBirth: string;
@@ -168,6 +174,26 @@ export interface Settings {
   calendar: 'AD' | 'BS';
   invoicePrefix: string;
   fiscalYear: string;
+  billNumberSequence: number;
+  billPrint: BillPrintSettings;
+}
+
+export type BillPaperSize = '58mm' | '80mm' | 'A4' | 'custom';
+export interface BillPrintSettings {
+  paperSize: BillPaperSize;
+  customWidthMm: number;
+  receiptPrefix: string;
+  logoDataUrl: string;
+  headerAlignment: 'center' | 'left';
+  accentColor: string;
+  showBusinessType: boolean;
+  showAddress: boolean;
+  showPhone: boolean;
+  showEmail: boolean;
+  showCustomer: boolean;
+  showPaymentStatus: boolean;
+  showDiscount: boolean;
+  footerNote: string;
 }
 
 export interface AppData {

@@ -150,6 +150,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .animate-toast {
   animation: vytoast 0.2s ease-out;
 }
+.bill-print-portal { display: none; }
+@media print {
+  @page { margin: 2mm; }
+  html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+  body.bill-print-active > #root { display: none !important; }
+  body.bill-print-active > .bill-print-portal { display: block !important; }
+  .bill-print-actual { margin: 0 !important; max-width: none !important; border: 0 !important; box-shadow: none !important; }
+}
 @keyframes vychart {
   from { stroke-dashoffset: 1000; }
   to { stroke-dashoffset: 0; }

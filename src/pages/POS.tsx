@@ -3,6 +3,8 @@ import { useStore } from '@/lib/store';
 import { money } from '@/lib/format';
 import { PageHead, Panel, EmptyState, Badge, Callout } from '@/components/ui';
 import { Field, Modal } from '@/components/Modal';
+import { BillPrintModal } from '@/components/BillPrintModal';
+import type { Transaction } from '@/lib/types';
 import { Search, Minus, Plus as PlusIcon, ShoppingCart, Trash2, UserRound, Check, X, TriangleAlert } from 'lucide-react';
 
 export function POS() {
@@ -15,6 +17,7 @@ export function POS() {
   const [customerSearchOpen, setCustomerSearchOpen] = useState(false);
   const [showCustomerForm, setShowCustomerForm] = useState(false);
   const [lossConfirmationOpen, setLossConfirmationOpen] = useState(false);
+  const [receiptTransaction, setReceiptTransaction] = useState<Transaction | null>(null);
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
   const [newCustomerName, setNewCustomerName] = useState('');
   const [newCustomerPhone, setNewCustomerPhone] = useState('');
@@ -135,6 +138,7 @@ export function POS() {
       paidNow: Math.round(paidNow * 100) / 100,
     });
     if (!res.ok) { toast(res.error || 'Checkout failed'); return; }
+    if (res.transaction) setReceiptTransaction(res.transaction);
     toast(dueAmount > 0 ? `Sale saved; ${money(dueAmount, cur)} added to customer balance` : `Sale completed; ${paymentMethod.toLowerCase()} payment recorded`);
     setCart({});
     setQuantityDrafts({});
@@ -339,6 +343,7 @@ export function POS() {
           </div>
         </div>
       </Modal>
+      <BillPrintModal transaction={receiptTransaction} settings={data.settings} customer={receiptTransaction?.contactId ? data.contacts.find((contact) => contact.id === receiptTransaction.contactId) : undefined} onClose={() => setReceiptTransaction(null)} />
     </div>
   );
 }

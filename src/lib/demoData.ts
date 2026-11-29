@@ -7,6 +7,8 @@ export const ACTIVE_KEY = 'vyavasya-v2-active';
 export const defaultSettings: Settings = {
   businessName: 'My Business',
   businessType: '',
+  businessPhone: '',
+  businessAddress: '',
   owner: '',
   ownerEmail: '',
   dateOfBirth: '',
@@ -17,6 +19,23 @@ export const defaultSettings: Settings = {
   calendar: 'AD',
   invoicePrefix: 'INV',
   fiscalYear: '2083/84',
+  billNumberSequence: 0,
+  billPrint: {
+    paperSize: '80mm',
+    customWidthMm: 80,
+    receiptPrefix: 'BILL',
+    logoDataUrl: '',
+    headerAlignment: 'center',
+    accentColor: '#1b5c45',
+    showBusinessType: true,
+    showAddress: true,
+    showPhone: true,
+    showEmail: false,
+    showCustomer: true,
+    showPaymentStatus: true,
+    showDiscount: true,
+    footerNote: 'Thank you for shopping with us!',
+  },
 };
 
 export function emptyData(overrides: Partial<AppData> = {}): AppData {
@@ -127,8 +146,41 @@ export function demoData(): AppData {
 export function normalizeData(raw: Partial<AppData> | null | undefined): AppData {
   const base = emptyData();
   if (!raw) return base;
+  const settings: Settings = {
+    ...base.settings,
+    ...(raw.settings || {}),
+    billPrint: { ...base.settings.billPrint, ...(raw.settings?.billPrint || {}) },
+  };
+  const transactions = Array.isArray(raw.transactions) ? raw.transactions.map((transaction) => ({ ...transaction })) : [...base.transactions];
+  let billSequence = Number.isSafeInteger(settings.billNumberSequence) && settings.billNumberSequence > 0 ? settings.billNumberSequence : 0;
+  const usedBillNumbers = new Set<string>();
+  for (const transaction of transactions) {
+    if (transaction.type !== 'Sale' || !transaction.billNumber?.trim()) continue;
+    const key = transaction.billNumber.trim().toLocaleLowerCase();
+    if (usedBillNumbers.has(key)) {
+      transaction.billNumber = undefined;
+      continue;
+    }
+    transaction.billNumber = transaction.billNumber.trim();
+    usedBillNumbers.add(key);
+    const number = Number(/-(\d+)$/.exec(transaction.billNumber)?.[1]);
+    if (Number.isSafeInteger(number)) billSequence = Math.max(billSequence, number);
+  }
+  const prefix = /^[A-Za-z0-9-]{1,12}$/.test(settings.billPrint.receiptPrefix) ? settings.billPrint.receiptPrefix : 'BILL';
+  const unnumberedSales = transactions.filter((transaction) => transaction.type === 'Sale' && !transaction.billNumber)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+  for (const transaction of unnumberedSales) {
+    let billNumber = '';
+    do {
+      billSequence += 1;
+      billNumber = `${prefix}-${String(billSequence).padStart(6, '0')}`;
+    } while (usedBillNumbers.has(billNumber.toLocaleLowerCase()));
+    transaction.billNumber = billNumber;
+    usedBillNumbers.add(billNumber.toLocaleLowerCase());
+  }
+  settings.billNumberSequence = billSequence;
   return {
-    transactions: Array.isArray(raw.transactions) ? raw.transactions : base.transactions,
+    transactions,
     contacts: Array.isArray(raw.contacts) ? raw.contacts : base.contacts,
     items: Array.isArray(raw.items) ? raw.items : base.items,
     invoices: Array.isArray(raw.invoices) ? raw.invoices : base.invoices,
@@ -137,6 +189,6 @@ export function normalizeData(raw: Partial<AppData> | null | undefined): AppData
     staff: Array.isArray(raw.staff) ? raw.staff : base.staff,
     attendance: Array.isArray(raw.attendance) ? raw.attendance : base.attendance,
     salaryPayments: Array.isArray(raw.salaryPayments) ? raw.salaryPayments : base.salaryPayments,
-    settings: { ...base.settings, ...(raw.settings || {}) },
+    settings,
   };
 }
